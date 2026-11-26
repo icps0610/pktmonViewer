@@ -1,0 +1,1304 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pktmon 封包檢視</title>
+<style>
+:root{
+  color-scheme: light;
+  --bg:#f4f5f7; --surface:#ffffff; --surface-2:#f8f9fb; --border:#e2e4e8; --border-strong:#cfd3d9;
+  --text:#191919; --text-2:#666666; --text-3:#8a8f98;
+  --accent:#257de0; --accent-soft:#e3eefc; --sel:#d3e4fa;
+  --crit:#d93636; --crit-soft:#fdeeee;
+  --series-1:#257de0; --grid:#eceef1;
+  --mono:"Cascadia Mono","Cascadia Code",Consolas,"Courier New",monospace;
+  --sans:"Segoe UI","Microsoft JhengHei UI","Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif;
+  --fs:12px; --row-h:22px; --head-h:30px;          /* 左側清單 / 明細字級，由字型大小 bar 調整 */
+  --row-alt:#f4f6f9; --row-hover:#e8eef7;
+  --cols:5.4em 8.4em minmax(9em,1fr) minmax(9em,1fr) 6.4em 4.8em minmax(14em,2.4fr);
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    color-scheme: dark;
+    --bg:#111214; --surface:#1a1b1e; --surface-2:#202125; --border:#2b2d32; --border-strong:#3a3d44;
+    --text:#efefef; --text-2:#9c9c9c; --text-3:#7a7f88;
+    --accent:#338ced; --accent-soft:#1d2f47; --sel:#1f3a5c;
+    --crit:#eb6263; --crit-soft:#3a2023;
+    --series-1:#338ced; --grid:#2a2c31;
+    --row-alt:#212226; --row-hover:#282b31;
+  }
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:13px/1.45 var(--sans);background:var(--bg);color:var(--text);overflow:hidden}
+button,input{font:inherit;color:inherit}
+#app{display:flex;height:100vh}
+
+/* ---------- 主區：封包清單 + 明細 ---------- */
+#main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--surface)}
+#listWrap{flex:1;min-height:120px;display:flex;flex-direction:column;position:relative}
+.grid{display:grid;grid-template-columns:var(--cols);column-gap:10px;align-items:center;padding:0 12px}
+#listHead{height:var(--head-h);flex:none;border-bottom:1px solid var(--border);font-size:var(--fs);font-weight:600;color:var(--text-2);background:var(--surface)}
+#listHead>span{cursor:pointer;user-select:none;align-self:stretch;display:flex;align-items:center}
+#listHead>span.num{justify-content:flex-end}
+#listHead>span:hover{color:var(--text)}
+#listHead>span.on{color:var(--accent)}
+#list{flex:1;overflow-y:auto;overflow-x:hidden;position:relative;outline:none}
+#spacer{width:1px}
+#rows{position:absolute;left:0;right:0;top:0}
+.r{height:var(--row-h);font:var(--fs)/var(--row-h) var(--mono);white-space:nowrap;cursor:default}
+.r>span,#listHead>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.num{text-align:right}
+.r.alt{background:var(--row-alt)}
+.r:hover{background:var(--row-hover)}
+.r.bad{background:var(--crit-soft)}
+.r.sel{background:var(--sel)}
+#list:focus .r.sel{box-shadow:inset 3px 0 0 var(--accent)}
+#empty{position:absolute;inset:var(--head-h) 0 0 0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:var(--text-2)}
+#empty .box{max-width:520px}
+#empty .big{font-size:18px;font-weight:600;color:var(--text);margin-bottom:6px}
+#empty pre{text-align:left;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:10px 14px;font:12px/1.6 var(--mono);color:var(--text);user-select:all;margin:14px 0 8px;white-space:pre-wrap}
+#empty.err .big{color:var(--crit)}
+body.drag #listWrap::after{content:"放開以開啟檔案";position:absolute;inset:8px;border:2px dashed var(--accent);border-radius:12px;background:color-mix(in srgb,var(--accent-soft) 80%,transparent);display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:600;color:var(--accent);z-index:5}
+
+#split{height:5px;flex:none;cursor:row-resize;background:var(--border)}
+#split:hover{background:var(--border-strong)}
+#detail{height:36%;flex:none;display:flex;min-height:80px}
+#tree{flex:1;min-width:0;overflow:auto;padding:8px 14px}
+#hex{width:min(590px,50%);flex:none;overflow:auto;margin:0;padding:8px 14px;font:var(--fs)/1.55 var(--mono);border-left:1px solid var(--border);white-space:pre;color:var(--text)}
+.ph{color:var(--text-3);padding:6px 0}
+.layer{margin:0 0 4px}
+.layer>summary{font-weight:600;cursor:pointer;padding:2px 0;font-size:calc(var(--fs) + 1px)}
+.kv{display:grid;grid-template-columns:minmax(90px,max-content) 1fr;gap:1px 14px;padding:2px 0 6px 16px;font-size:var(--fs)}
+.kv .k{color:var(--text-2);white-space:nowrap}
+.kv .v{font-family:var(--mono);word-break:break-all}
+.kv .cur{color:var(--accent);font-weight:600}
+
+/* ---------- 右側操作面板 ---------- */
+#side{width:384px;flex:none;border-left:1px solid var(--border);background:var(--surface-2);overflow-y:auto;padding:14px 16px 28px}
+.brand{font-size:15px;font-weight:700;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+.brand i{width:10px;height:10px;border-radius:3px;background:var(--accent);display:inline-block}
+.sec{margin-bottom:18px}
+.sec h3{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--text-2)}
+.muted{color:var(--text-2);font-weight:400}
+.btn{border:1px solid var(--border-strong);background:var(--surface);border-radius:8px;padding:6px 14px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn.primary:hover{filter:brightness(1.08)}
+#fileInfo{margin-top:10px;font-size:12px;display:grid;grid-template-columns:auto 1fr;gap:2px 10px}
+#fileInfo .k{color:var(--text-2)}
+#fileInfo .v{font-family:var(--mono);word-break:break-all}
+/* 字型大小 bar：用固定 px，調整字級時按鈕本身不會跟著變動 */
+#fontbar{display:flex;align-items:center;gap:6px}
+#fontbar .fb{width:36px;height:32px;padding:0;flex:none;cursor:pointer;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface);color:var(--text);font:600 13px/1 var(--sans)}
+#fontbar .fb.big{font-size:16px}
+#fontbar .fb.val{width:42px;color:var(--accent)}
+#fontbar .fb:hover{border-color:var(--accent)}
+#fontbar .fb:disabled{opacity:.38;cursor:not-allowed}
+#fontRange{flex:1;min-width:0;margin:0;accent-color:var(--accent);cursor:pointer}
+#status{margin-top:6px;font-size:12px;color:var(--text-2);min-height:1em}
+#status.warn{color:var(--crit)}
+.fbox{display:flex;align-items:center;background:var(--surface);border:1px solid var(--border-strong);border-radius:8px;padding:0 4px 0 10px}
+.fbox:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+#flt{flex:1;border:none;outline:none;background:none;padding:7px 0;font:12px var(--mono);min-width:0}
+#fltClr{border:none;background:none;cursor:pointer;color:var(--text-2);font-size:16px;line-height:1;padding:4px 6px;border-radius:6px}
+#fltClr:hover{background:var(--surface-2);color:var(--text)}
+.fmeta{display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:12px;color:var(--text-2)}
+.chk{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;cursor:pointer}
+details.help{margin-top:8px;font-size:12px}
+details.help summary{cursor:pointer;color:var(--text-2)}
+details.help table{border-collapse:collapse;margin-top:6px;width:100%}
+details.help td{padding:2px 6px 2px 0;vertical-align:top}
+details.help td:first-child{font-family:var(--mono);white-space:nowrap;color:var(--text)}
+details.help td:last-child{color:var(--text-2)}
+details.help pre{font:12px/1.6 var(--mono);background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 10px;white-space:pre-wrap;margin:6px 0 0;user-select:text}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tile{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:7px 10px}
+.tile .l{font-size:11px;color:var(--text-2)}
+.tile .v{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .s{font-size:11px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chip{border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:2px 10px;font-size:12px;cursor:pointer;display:flex;align-items:center;gap:5px}
+.chip b{font-variant-numeric:tabular-nums}
+.chip:hover{border-color:var(--accent)}
+.chip.zero{opacity:.55}
+.chip.hot::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--crit)}
+#note{margin-top:10px;font-size:12px;color:var(--text-2);background:var(--crit-soft);border-radius:8px;padding:7px 10px;display:none}
+#note b{color:var(--text)}
+.tlwrap{position:relative}
+#tl{width:100%;height:96px;display:block;cursor:crosshair}
+#tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--border-strong);border-radius:6px;padding:4px 8px;font-size:12px;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.12);display:none;z-index:3}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--border);margin-bottom:6px;flex-wrap:wrap}
+.tab{padding:5px 8px;font-size:12px;cursor:pointer;border:none;background:none;color:var(--text-2);border-bottom:2px solid transparent;margin-bottom:-1px}
+.tab.on{color:var(--text);border-bottom-color:var(--accent);font-weight:600}
+.stat{display:grid;grid-template-columns:1fr auto;gap:3px 10px;padding:5px 6px;border-radius:6px;cursor:pointer}
+.stat:hover{background:var(--surface)}
+.stat .lab{font:12px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stat .cnt{font-size:12px;color:var(--text-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat .bar{grid-column:1/-1;height:4px;border-radius:2px;background:var(--grid)}
+.stat .bar i{display:block;height:100%;border-radius:2px;background:var(--series-1);min-width:2px}
+.none{color:var(--text-3);font-size:12px;padding:6px}
+</style>
+</head>
+<body>
+<div id="app">
+  <main id="main">
+    <div id="listWrap">
+      <div id="listHead" class="grid"></div>
+      <div id="list" tabindex="0"><div id="spacer"></div><div id="rows"></div></div>
+      <div id="empty">
+        <div class="box">
+          <div class="big">拖曳 .pcapng / .pcap 檔到這裡</div>
+          <div>或按右側「開啟檔案」。檔案只在瀏覽器內解析，不會上傳。</div>
+          <pre>pktmon start --capture --pkt-size 0
+pktmon stop
+pktmon etl2pcap PktMon.etl -o PktMon.pcapng</pre>
+          <div class="muted">ETL 檔請先用 etl2pcap 轉成 pcapng 再開啟。</div>
+        </div>
+      </div>
+    </div>
+    <div id="split" title="拖曳調整高度"></div>
+    <div id="detail">
+      <div id="tree"><div class="ph">點選封包以檢視明細</div></div>
+      <pre id="hex"></pre>
+    </div>
+  </main>
+
+  <aside id="side">
+    <div class="brand"><i></i>Pktmon 封包檢視</div>
+
+    <section class="sec">
+      <button id="btnOpen" class="btn primary">開啟檔案</button>
+      <input type="file" id="file" accept=".pcapng,.pcap,.cap,.etl" hidden>
+      <div id="fileInfo"></div>
+      <div id="status"></div>
+    </section>
+
+    <section class="sec">
+      <h3>字型大小 <span class="muted">（左側清單與明細）</span></h3>
+      <div id="fontbar" role="group" aria-label="字型大小">
+        <button class="fb" data-act="down" aria-label="縮小字型" title="縮小字型">A−</button>
+        <input type="range" id="fontRange" min="10" max="20" step="1" value="12" aria-label="字型大小" title="拖曳調整字型大小">
+        <button class="fb big" data-act="up" aria-label="放大字型" title="放大字型">A＋</button>
+        <button class="fb val" data-act="reset" id="fontNum" aria-label="還原字型大小" title="點擊還原為 12">12</button>
+      </div>
+    </section>
+
+    <section class="sec">
+      <h3>篩選</h3>
+      <div class="fbox">
+        <input id="flt" placeholder="ip:10.0.0.5 port:443 proto:dns" spellcheck="false" autocomplete="off">
+        <button id="fltClr" title="清除篩選">×</button>
+      </div>
+      <div class="fmeta"><span id="cnt">—</span></div>
+      <label class="chk"><input type="checkbox" id="dedupe"> 合併重複快照 <span id="dedupeMode" class="muted"></span></label>
+      <details class="help">
+        <summary>篩選語法</summary>
+        <table>
+          <tr><td>ip:10.0.0.5</td><td>來源或目的 IP（也可 10.0.0.0/24、10.0.*）</td></tr>
+          <tr><td>src: / dst:</td><td>只比對來源 / 目的 IP</td></tr>
+          <tr><td>port:443</td><td>來源或目的埠（sport: / dport:）</td></tr>
+          <tr><td>proto:dns</td><td>協定，也可直接打 tcp、udp、arp、tls…</td></tr>
+          <tr><td>dns:google</td><td>DNS 查詢名稱包含</td></tr>
+          <tr><td>sni:microsoft</td><td>TLS SNI 包含</td></tr>
+          <tr><td>is:rst</td><td>rst / syn / fin / retrans / err / dnserr / trunc</td></tr>
+          <tr><td>time:5-10</td><td>相對時間（秒）範圍</td></tr>
+          <tr><td>comp:13 dir:rx</td><td>pktmon 元件 ID / 方向</td></tr>
+          <tr><td>!arp</td><td>前面加 ! 為排除</td></tr>
+          <tr><td>其他文字</td><td>在來源、目的、協定、資訊中搜尋</td></tr>
+        </table>
+        <div class="muted" style="margin-top:6px">多個條件以空白分隔，全部都要符合。點右側統計項目會自動加入條件。</div>
+      </details>
+    </section>
+
+    <section class="sec">
+      <h3>摘要</h3>
+      <div class="tiles" id="tiles"></div>
+      <div class="chips" id="chips"></div>
+      <div id="note"></div>
+    </section>
+
+    <section class="sec">
+      <h3>時間分布 <span class="muted">（封包數，點長條可縮小範圍）</span></h3>
+      <div class="tlwrap"><canvas id="tl"></canvas><div id="tip"></div></div>
+    </section>
+
+    <section class="sec">
+      <div class="tabs" id="tabs"></div>
+      <div id="statList"></div>
+    </section>
+
+    <details class="sec help">
+      <summary>pktmon 指令</summary>
+      <pre>:: (選用) 先設篩選，例如只抓 443
+pktmon filter add -p 443
+
+:: 開始擷取，--pkt-size 0 = 完整封包（預設只記錄 128 bytes）
+pktmon start --capture --pkt-size 0
+:: 舊版 1809/1903 寫法
+pktmon start --etw -p 0
+
+pktmon stop
+pktmon etl2pcap PktMon.etl -o PktMon.pcapng
+
+:: 查元件 ID 對應的名稱（舊版：pktmon comp list）
+pktmon list
+:: 清除篩選
+pktmon filter remove</pre>
+    </details>
+  </aside>
+</div>
+
+<script>
+'use strict';
+/* ================= 全域狀態 ================= */
+const $ = s => document.querySelector(s);
+let ROW_H = 22, FS = 12;      // 列高與字級（字型大小 bar 調整）
+const FS_MIN = 10, FS_MAX = 20, FS_DEF = 12, LS_FS = 'pktmonViewer.fontSize';
+let SORT = { k:'n', d:1 };    // 清單排序：欄位、方向（1 遞增 / -1 遞減）
+const F = { SYN:1, RST:2, RETX:4, TRUNC:8, ERR:16, FIN:32, DNSERR:64 };
+const HEX2 = Array.from({ length:256 }, (_, i) => i.toString(16).padStart(2, '0'));
+const TD = new TextDecoder();
+
+let U8 = new Uint8Array(0);   // 整個檔案內容
+let ALL = [];                 // 全部封包
+let UNIQ = [];                // 合併重複快照後
+let VIEW = [];                // 目前顯示（已篩選）
+let IFACES = [];
+let META = false;             // 是否含 pktmon 註解中繼資料（PktGroupId 等）
+let GROUPS = null;            // grpKey -> 同一封包的所有快照
+let DEDUPE_MODE = '';         // 'meta' | 'content'
+let T0 = 0;
+let SEL = -1, SELP = null;
+let EXTRA = false;            // 顯示 元件/方向 欄
+let TAB = 'proto';
+let SEEN = new Set();         // 出現過的協定名稱（給篩選辨識用）
+
+/* ================= 小工具 ================= */
+const hex4 = v => v.toString(16).padStart(4, '0');
+const u16 = o => (U8[o] << 8) | U8[o + 1];
+const u32 = o => ((U8[o] << 24) | (U8[o + 1] << 16) | (U8[o + 2] << 8) | U8[o + 3]) >>> 0;
+const pad4 = n => (n + 3) & ~3;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const fmtN = n => n.toLocaleString('en-US');
+function fmtBytes(b){
+  if (b < 1024) return b + ' B';
+  const u = ['KB', 'MB', 'GB', 'TB']; let i = -1;
+  do { b /= 1024; i++; } while (b >= 1024 && i < u.length - 1);
+  return b.toFixed(b < 10 ? 2 : b < 100 ? 1 : 0) + ' ' + u[i];
+}
+function fmtDur(s){
+  if (!isFinite(s) || s <= 0) return '0 s';
+  if (s < 1) return (s * 1000).toFixed(1) + ' ms';
+  if (s < 60) return s.toFixed(2) + ' s';
+  if (s < 3600) return Math.floor(s / 60) + ' 分 ' + Math.round(s % 60) + ' 秒';
+  return Math.floor(s / 3600) + ' 時 ' + Math.floor(s % 3600 / 60) + ' 分';
+}
+function fmtRate(bps){
+  if (!isFinite(bps)) return '—';
+  const u = ['bps', 'Kbps', 'Mbps', 'Gbps']; let i = 0;
+  while (bps >= 1000 && i < u.length - 1) { bps /= 1000; i++; }
+  return bps.toFixed(bps < 10 ? 2 : 1) + ' ' + u[i];
+}
+function fmtAbs(ts){
+  if (!isFinite(ts)) return '—';
+  const d = new Date(Math.floor(ts) * 1000), z = n => String(n).padStart(2, '0');
+  const frac = (ts - Math.floor(ts)).toFixed(6).slice(1);
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}${frac}`;
+}
+const relT = p => (p.ts - T0).toFixed(6);
+function ascii(o, l){
+  l = Math.min(l, 1024); let s = '';
+  for (let i = 0; i < l; i++) { const c = U8[o + i]; s += (c >= 32 && c < 127) ? String.fromCharCode(c) : '.'; }
+  return s;
+}
+const utf8 = (o, l) => TD.decode(U8.subarray(o, o + l)).replace(/\0+$/, '');
+function mac(o){ let s = HEX2[U8[o]]; for (let i = 1; i < 6; i++) s += ':' + HEX2[U8[o + i]]; return s; }
+const ip4 = o => U8[o] + '.' + U8[o + 1] + '.' + U8[o + 2] + '.' + U8[o + 3];
+function ip6(o){
+  const g = []; for (let i = 0; i < 8; i++) g.push(u16(o + i * 2));
+  let bs = -1, bl = 0;
+  for (let i = 0; i < 8;) {
+    if (g[i] === 0) { let j = i; while (j < 8 && g[j] === 0) j++; if (j - i > bl) { bs = i; bl = j - i; } i = j; } else i++;
+  }
+  const h = g.map(x => x.toString(16));
+  if (bl < 2) return h.join(':');
+  return h.slice(0, bs).join(':') + '::' + h.slice(bs + bl).join(':');
+}
+let _ly = 0;
+async function maybeYield(msgFn){
+  const t = performance.now();
+  if (t - _ly > 60) { setStatus(msgFn()); await new Promise(r => setTimeout(r, 0)); _ly = performance.now(); }
+}
+function setStatus(s, warn){ const el = $('#status'); el.textContent = s || ''; el.classList.toggle('warn', !!warn); }
+
+/* ================= 對照表 ================= */
+const LT = { 0:'NULL/Loopback', 1:'Ethernet', 101:'Raw IP', 105:'802.11', 108:'Loopback', 113:'Linux SLL', 127:'802.11 Radiotap', 228:'IPv4', 229:'IPv6', 276:'Linux SLL2' };
+const ETYPE = { 0x0800:'IPv4', 0x0806:'ARP', 0x86dd:'IPv6', 0x8100:'VLAN', 0x88a8:'QinQ', 0x88cc:'LLDP', 0x888e:'EAPOL', 0x8863:'PPPoE-D', 0x8864:'PPPoE', 0x88e5:'MACsec', 0x8847:'MPLS', 0x893a:'IEEE1905', 0x9000:'Loopback', 0x88f7:'PTP', 0x8035:'RARP' };
+const IPP = { 0:'HOPOPT', 1:'ICMP', 2:'IGMP', 4:'IPIP', 6:'TCP', 17:'UDP', 41:'IPv6-in-IP', 43:'IPv6-Route', 44:'IPv6-Frag', 47:'GRE', 50:'ESP', 51:'AH', 58:'ICMPv6', 59:'NoNext', 60:'IPv6-Opts', 89:'OSPF', 103:'PIM', 112:'VRRP', 132:'SCTP' };
+const TCPF = ['FIN', 'SYN', 'RST', 'PSH', 'ACK', 'URG', 'ECE', 'CWR'];
+const TCPS = { 20:'FTP-Data', 21:'FTP', 22:'SSH', 23:'Telnet', 25:'SMTP', 53:'DNS', 80:'HTTP', 88:'Kerberos', 110:'POP3', 135:'RPC', 139:'NetBIOS', 143:'IMAP', 389:'LDAP', 443:'TLS', 445:'SMB', 465:'SMTPS', 587:'SMTP', 636:'LDAPS', 993:'IMAPS', 995:'POP3S', 1433:'MSSQL', 1688:'KMS', 3268:'LDAP-GC', 3306:'MySQL', 3389:'RDP', 5432:'PostgreSQL', 5985:'WinRM', 5986:'WinRM', 6379:'Redis', 8080:'HTTP', 8443:'TLS', 9100:'Printer' };
+const UDPS = { 53:'DNS', 67:'DHCP', 68:'DHCP', 69:'TFTP', 88:'Kerberos', 123:'NTP', 137:'NBNS', 138:'NetBIOS', 161:'SNMP', 162:'SNMP', 389:'CLDAP', 443:'QUIC', 500:'ISAKMP', 514:'Syslog', 546:'DHCPv6', 547:'DHCPv6', 1812:'RADIUS', 1900:'SSDP', 3389:'RDP', 3478:'STUN', 3544:'Teredo', 3702:'WS-Discovery', 4500:'IPsec-NAT', 4789:'VXLAN', 5353:'mDNS', 5355:'LLMNR' };
+const QT = { 1:'A', 2:'NS', 5:'CNAME', 6:'SOA', 12:'PTR', 15:'MX', 16:'TXT', 28:'AAAA', 33:'SRV', 41:'OPT', 64:'SVCB', 65:'HTTPS', 255:'ANY' };
+const RCODE = { 1:'FORMERR', 2:'SERVFAIL', 3:'NXDOMAIN', 4:'NOTIMP', 5:'REFUSED' };
+const ICMPT = { 0:'Echo 回覆', 3:'目的地無法到達', 4:'Source Quench', 5:'重新導向', 8:'Echo 請求', 9:'路由器通告', 10:'路由器請求', 11:'逾時', 12:'參數問題', 13:'時間戳請求', 14:'時間戳回覆' };
+const UNR = { 0:'網路無法到達', 1:'主機無法到達', 2:'協定無法到達', 3:'連接埠無法到達', 4:'需分段但設了 DF', 9:'網路被管理禁止', 10:'主機被管理禁止', 13:'通訊被管理禁止' };
+const ICMP6T = { 1:'目的地無法到達', 2:'封包太大', 3:'逾時', 4:'參數問題', 128:'Echo 請求', 129:'Echo 回覆', 130:'MLD 查詢', 131:'MLD 報告', 132:'MLD 結束', 133:'路由器請求 (RS)', 134:'路由器通告 (RA)', 135:'鄰居請求 (NS)', 136:'鄰居通告 (NA)', 137:'重新導向', 143:'MLDv2 報告' };
+const TLSV = { 0x0300:'SSL 3.0', 0x0301:'TLS 1.0', 0x0302:'TLS 1.1', 0x0303:'TLS 1.2', 0x0304:'TLS 1.3' };
+const TLSCT = { 20:'Change Cipher Spec', 21:'Alert', 22:'Handshake', 23:'Application Data' };
+const TLSHS = { 1:'Client Hello', 2:'Server Hello', 4:'New Session Ticket', 8:'Encrypted Extensions', 11:'Certificate', 12:'Server Key Exchange', 13:'Certificate Request', 14:'Server Hello Done', 15:'Certificate Verify', 16:'Client Key Exchange', 20:'Finished' };
+const DHCPT = ['', 'Discover', 'Offer', 'Request', 'Decline', 'ACK', 'NAK', 'Release', 'Inform'];
+const HTTPM = ['GET ', 'POST', 'HEAD', 'PUT ', 'DELE', 'OPTI', 'PATC', 'CONN', 'HTTP'];
+
+/* ================= 封包物件 ================= */
+function Pkt(n, off, cap, orig, ifc, ts){
+  this.n = n; this.off = off; this.cap = cap; this.orig = orig; this.ifc = ifc; this.ts = ts;
+  this.cmt = ''; this.dir = ''; this.comp = ''; this.grp = '';
+  this.src = ''; this.dst = ''; this.sport = 0; this.dport = 0; this.svc = 0; this.l4 = '';
+  this.proto = ''; this.stack = ''; this.info = ''; this.fl = 0; this.seq = 0; this.plen = 0;
+  this.dnsq = ''; this.dnsn = ''; this.sni = ''; this.ports = ''; this._t = '';
+}
+
+/* ================= 檔案解析 ================= */
+async function parsePcapng(dv){
+  const n = dv.byteLength, pkts = [];
+  let off = 0, le = true, ifs = [], warn = '', k = 0, lastTs = 0;
+  while (off + 12 <= n) {
+    const type0 = dv.getUint32(off, true);
+    if (type0 === 0x0A0D0D0A) {
+      const bom = dv.getUint32(off + 8, true);
+      if (bom === 0x1A2B3C4D) le = true;
+      else if (bom === 0x4D3C2B1A) le = false;
+      else throw new Error('pcapng 位元組順序標記錯誤');
+      ifs = [];
+    }
+    const type = dv.getUint32(off, le), len = dv.getUint32(off + 4, le);
+    if (len < 12 || (len & 3) || off + len > n) { warn = '檔案結尾不完整（擷取可能被中斷），已讀取可解析的部分'; break; }
+    const end = off + len - 4;
+    if (type === 1) {                                    // Interface Description Block
+      const ifc = { id:IFACES.length, lt:dv.getUint16(off + 8, le), snap:dv.getUint32(off + 12, le), name:'', desc:'', res:1000000n, tsoff:0 };
+      eachOpt(dv, off + 16, end, le, (code, p, l) => {
+        if (code === 2) ifc.name = utf8(p, l);
+        else if (code === 3) ifc.desc = utf8(p, l);
+        else if (code === 9 && l >= 1) { const v = U8[p]; ifc.res = (v & 0x80) ? (1n << BigInt(v & 0x7f)) : (10n ** BigInt(v)); }
+        else if (code === 14 && l >= 8) ifc.tsoff = Number(dv.getBigInt64(p, le));
+      });
+      ifs.push(ifc); IFACES.push(ifc);
+    } else if (type === 6 || type === 2) {               // Enhanced / 舊版 Packet Block
+      const ifid = type === 6 ? dv.getUint32(off + 8, le) : dv.getUint16(off + 8, le);
+      const hi = dv.getUint32(off + 12, le), lo = dv.getUint32(off + 16, le);
+      const cap = dv.getUint32(off + 20, le), orig = dv.getUint32(off + 24, le);
+      const ifc = ifs[ifid], data = off + 28;
+      if (ifc && data + cap <= end) {
+        const t = (BigInt(hi) << 32n) | BigInt(lo), r = ifc.res;
+        lastTs = Number(t / r) + Number(t % r) / Number(r) + ifc.tsoff;
+        const p = new Pkt(pkts.length + 1, data, cap, orig, ifc, lastTs);
+        eachOpt(dv, data + pad4(cap), end, le, (code, q, l) => {
+          if (code === 1) p.cmt = p.cmt ? p.cmt + ' | ' + utf8(q, l) : utf8(q, l);
+          else if (code === 2 && l >= 4 && type === 6) { const f = dv.getUint32(q, le) & 3; if (f === 1) p.dir = 'In'; else if (f === 2) p.dir = 'Out'; }
+        });
+        pkts.push(p);
+      }
+    } else if (type === 3) {                             // Simple Packet Block
+      const ifc = ifs[0];
+      if (ifc) { const orig = dv.getUint32(off + 8, le); const cap = Math.min(orig, len - 16, ifc.snap || orig); pkts.push(new Pkt(pkts.length + 1, off + 12, cap, orig, ifc, lastTs)); }
+    }
+    off += len;
+    if ((++k & 0xfff) === 0) await maybeYield(() => `解析中… ${fmtN(pkts.length)} 封包（${Math.round(off / n * 100)}%）`);
+  }
+  return { pkts, warn, fmt:'pcapng' };
+}
+function eachOpt(dv, p, end, le, cb){
+  while (p + 4 <= end) {
+    const code = dv.getUint16(p, le), l = dv.getUint16(p + 2, le);
+    if (code === 0) break;
+    if (p + 4 + l > end) break;
+    cb(code, p + 4, l);
+    p += 4 + pad4(l);
+  }
+}
+async function parsePcap(dv){
+  const m = dv.getUint32(0, true);
+  const le = (m === 0xa1b2c3d4 || m === 0xa1b23c4d), ns = (m === 0xa1b23c4d || m === 0x4d3cb2a1);
+  if (dv.byteLength < 24) throw new Error('檔案太小');
+  const ifc = { id:0, lt:dv.getUint32(20, le) & 0xffff, snap:dv.getUint32(16, le), name:'', desc:'', res:ns ? 1000000000n : 1000000n, tsoff:0 };
+  IFACES.push(ifc);
+  const pkts = [], n = dv.byteLength, div = ns ? 1e9 : 1e6;
+  let off = 24, k = 0, warn = '';
+  while (off + 16 <= n) {
+    const s = dv.getUint32(off, le), us = dv.getUint32(off + 4, le), cap = dv.getUint32(off + 8, le), orig = dv.getUint32(off + 12, le);
+    if (cap > 0x4000000) { warn = '封包長度異常，停止解析'; break; }
+    if (off + 16 + cap > n) { warn = '檔案結尾不完整，已讀取可解析的部分'; break; }
+    pkts.push(new Pkt(pkts.length + 1, off + 16, cap, orig, ifc, s + us / div));
+    off += 16 + cap;
+    if ((++k & 0xfff) === 0) await maybeYield(() => `解析中… ${fmtN(pkts.length)} 封包（${Math.round(off / n * 100)}%）`);
+  }
+  return { pkts, warn, fmt:ns ? 'pcap (ns)' : 'pcap' };
+}
+
+/* pktmon 寫在 pcapng 註解裡的資訊：PktGroupId、PktNumber、Component、Direction… */
+function parseMeta(p){
+  const c = p.cmt;
+  let m = /PktGroupId\s*[:=]?\s*(\d+)/i.exec(c);
+  if (m) { const k = /PktNumber\s*[:=]?\s*(\d+)/i.exec(c); p.grp = m[1] + '/' + (k ? k[1] : ''); }
+  m = /Component\s*(?:Id)?\s*[:=]?\s*(\d+)/i.exec(c); if (m) p.comp = m[1];
+  m = /Direction\s*[:=]?\s*(Rx|Tx|In|Out|Inbound|Outbound)\b/i.exec(c); if (m) p.dir = m[1];
+}
+function metaKV(c){
+  return c.split(/\s*[,|]\s*/).map(s => {
+    s = s.trim(); const m = /^([A-Za-z][\w]*)\s*[:=]?\s+(.*)$/.exec(s);
+    return m ? [m[1], m[2].trim()] : ['', s];
+  }).filter(x => x[0] || x[1]);
+}
+
+/* ================= 協定解碼 ================= */
+let D_END = 0, D_TR = false;
+function need(o, n){ if (o + n > D_END) { D_TR = true; return false; } return true; }
+function add(p, n){ p.stack = p.stack ? p.stack + ' ' + n : n; SEEN.add(n); }
+
+function decode(p, T){
+  const b = p.off; D_END = b + p.cap; D_TR = false;
+  p.src = p.dst = p.proto = p.info = p.stack = p.ports = p.l4 = p.dnsq = p.dnsn = p.sni = '';
+  p.sport = p.dport = p.svc = p.plen = p.seq = 0; p.fl &= F.RETX; p._t = '';
+  const lt = p.ifc.lt;
+  try {
+    if (lt === 1) eth(p, b, T);
+    else if (lt === 101 || lt === 12 || lt === 14) rawip(p, b, T);
+    else if (lt === 228) ipv4(p, b, T);
+    else if (lt === 229) ipv6(p, b, T);
+    else if (lt === 0 || lt === 108) { if (need(b, 4)) { T && T.push({ n:'Loopback', f:[['Family', lt === 0 ? (U8[b] | U8[b + 1] << 8) : u32(b)]] }); rawip(p, b + 4, T); } }
+    else if (lt === 113) { if (need(b, 16)) { T && T.push({ n:'Linux cooked', f:[['協定', '0x' + hex4(u16(b + 14))]] }); ethertype(p, u16(b + 14), b + 16, T); } }
+    else if (lt === 276) { if (need(b, 20)) ethertype(p, u16(b), b + 20, T); }
+    else { p.proto = 'LinkType-' + lt; p.info = '不支援的連結層類型 ' + lt + (LT[lt] ? ' (' + LT[lt] + ')' : ''); }
+  } catch (e) { p.info = p.info || ('解碼錯誤：' + e.message); }
+  if (D_TR || p.cap < p.orig) p.fl |= F.TRUNC;
+  if (!p.proto) p.proto = '?';
+  const pl = p.proto.toLowerCase();
+  if ((' ' + p.stack + ' ').indexOf(' ' + pl + ' ') < 0) add(p, pl);
+}
+function eth(p, o, T){
+  p.proto = 'Ethernet';
+  if (!need(o, 14)) return;
+  const d = mac(o), s = mac(o + 6); let type = u16(o + 12); o += 14;
+  const f = T ? [['目的 MAC', d], ['來源 MAC', s]] : null;
+  while ((type === 0x8100 || type === 0x88a8) && need(o, 4)) { f && f.push(['VLAN', String(u16(o) & 0xfff)]); type = u16(o + 2); o += 4; }
+  f && f.push(['EtherType', '0x' + hex4(type) + ' ' + (ETYPE[type] || (type <= 1500 ? '(802.3 長度)' : ''))]);
+  T && T.push({ n:'Ethernet II', f });
+  add(p, 'eth'); p.src = s; p.dst = d;
+  if (type <= 1500) llc(p, o, T); else ethertype(p, type, o, T);
+}
+function ethertype(p, type, o, T){
+  if (type === 0x0800) ipv4(p, o, T);
+  else if (type === 0x86dd) ipv6(p, o, T);
+  else if (type === 0x0806) arp(p, o, T);
+  else { p.proto = ETYPE[type] || ('EtherType-' + hex4(type)); p.info = 'EtherType 0x' + hex4(type) + ' ' + (ETYPE[type] || ''); }
+}
+function llc(p, o, T){
+  if (!need(o, 3)) { p.proto = 'LLC'; return; }
+  const dsap = U8[o], ssap = U8[o + 1];
+  if (dsap === 0xaa && ssap === 0xaa && need(o, 8)) { T && T.push({ n:'LLC/SNAP', f:[['類型', '0x' + hex4(u16(o + 6))]] }); ethertype(p, u16(o + 6), o + 8, T); return; }
+  p.proto = dsap === 0x42 ? 'STP' : 'LLC';
+  T && T.push({ n:'LLC', f:[['DSAP', '0x' + HEX2[dsap]], ['SSAP', '0x' + HEX2[ssap]]] });
+  p.info = p.proto === 'STP' ? 'Spanning Tree BPDU' : '802.3 LLC DSAP 0x' + HEX2[dsap];
+}
+function rawip(p, o, T){
+  if (!need(o, 1)) { p.proto = 'IP'; return; }
+  const v = U8[o] >> 4;
+  if (v === 4) ipv4(p, o, T); else if (v === 6) ipv6(p, o, T); else { p.proto = 'Raw'; p.info = '未知的 IP 版本 ' + v; }
+}
+function ipv4(p, o, T){
+  p.proto = 'IPv4';
+  if (!need(o, 20)) return;
+  const ihl = (U8[o] & 15) * 4, tot = u16(o + 2), id = u16(o + 4), ff = u16(o + 6), ttl = U8[o + 8], pr = U8[o + 9];
+  const s = ip4(o + 12), d = ip4(o + 16);
+  p.src = s; p.dst = d; add(p, 'ip'); add(p, 'ipv4');
+  const fo = (ff & 0x1fff) * 8, mf = (ff & 0x2000) !== 0, df = (ff & 0x4000) !== 0;
+  T && T.push({ n:'IPv4', f:[['來源', s], ['目的', d], ['協定', pr + ' ' + (IPP[pr] || '')], ['TTL', ttl], ['總長度', tot || '0（大型傳送卸載）'], ['ID', '0x' + hex4(id) + ' (' + id + ')'], ['旗標', ((df ? 'DF ' : '') + (mf ? 'MF' : '')) || '—'], ['分段位移', fo], ['標頭長度', ihl]] });
+  if (ihl < 20) { p.info = 'IPv4 標頭長度錯誤'; return; }
+  const e = tot >= ihl ? o + tot : p.off + p.orig;     // 邏輯結尾（不受截斷影響）
+  if (fo > 0) { p.info = `IPv4 分段（${IPP[pr] || pr}，off=${fo}，id=0x${hex4(id)}）`; return; }
+  l4(p, pr, o + ihl, e, T);
+}
+function ipv6(p, o, T){
+  p.proto = 'IPv6';
+  if (!need(o, 40)) return;
+  const plen = u16(o + 4), hl = U8[o + 7]; let nh = U8[o + 6];
+  const s = ip6(o + 8), d = ip6(o + 24);
+  p.src = s; p.dst = d; add(p, 'ip'); add(p, 'ipv6');
+  const f = T ? [['來源', s], ['目的', d], ['下一標頭', nh + ' ' + (IPP[nh] || '')], ['Hop Limit', hl], ['Payload 長度', plen]] : null;
+  const e = plen ? o + 40 + plen : p.off + p.orig;
+  o += 40;
+  for (let k = 0; k < 8; k++) {
+    if (nh === 0 || nh === 43 || nh === 60) { if (!need(o, 2)) break; const n2 = U8[o]; f && f.push(['延伸標頭', IPP[nh]]); o += (U8[o + 1] + 1) * 8; nh = n2; }
+    else if (nh === 44) {
+      if (!need(o, 8)) break; const n2 = U8[o], fo = (u16(o + 2) >> 3) * 8; o += 8;
+      f && f.push(['延伸標頭', 'Fragment off=' + fo]);
+      if (fo) { T && T.push({ n:'IPv6', f }); p.info = `IPv6 分段（off=${fo}）`; return; }
+      nh = n2;
+    }
+    else if (nh === 51) { if (!need(o, 2)) break; const n2 = U8[o]; o += (U8[o + 1] + 2) * 4; nh = n2; }
+    else break;
+  }
+  T && T.push({ n:'IPv6', f });
+  l4(p, nh, o, e, T);
+}
+function l4(p, pr, o, e, T){
+  if (pr === 6) tcp(p, o, e, T);
+  else if (pr === 17) udp(p, o, e, T);
+  else if (pr === 1) icmp(p, o, e, T);
+  else if (pr === 58) icmp6(p, o, e, T);
+  else { p.proto = IPP[pr] || ('IP-' + pr); p.info = `IP 協定 ${pr} ${IPP[pr] || ''}`; }
+}
+function svc(sp, dp, m){
+  const a = m[sp], b = m[dp];
+  if (a && b) return sp < dp ? { n:a, port:sp } : { n:b, port:dp };
+  if (b) return { n:b, port:dp };
+  if (a) return { n:a, port:sp };
+  return null;
+}
+function tcp(p, o, e, T){
+  p.proto = 'TCP'; p.l4 = 'TCP'; add(p, 'tcp');
+  if (!need(o, 20)) { p.info = 'TCP（截斷）'; return; }
+  const sp = u16(o), dp = u16(o + 2), seq = u32(o + 4), ack = u32(o + 8), doff = (U8[o + 12] >> 4) * 4, fl = U8[o + 13], win = u16(o + 14);
+  p.sport = sp; p.dport = dp; p.seq = seq;
+  const sv = svc(sp, dp, TCPS); p.svc = sv ? sv.port : Math.min(sp, dp);
+  let fs = ''; for (let i = 0; i < 8; i++) if (fl & (1 << i)) fs += (fs ? ', ' : '') + TCPF[i];
+  if (fl & 2) p.fl |= F.SYN; if (fl & 4) p.fl |= F.RST; if (fl & 1) p.fl |= F.FIN;
+  const ps = o + doff, plen = Math.max(0, e - ps);
+  p.plen = plen; p.ports = `${sp} → ${dp}`;
+  T && T.push({ n:'TCP', f:[['來源埠', sp], ['目的埠', dp], ['Seq', seq], ['Ack', ack], ['旗標', fs + ' (0x' + HEX2[fl] + ')'], ['視窗', win], ['標頭長度', doff], ['資料長度', plen]] });
+  p.info = `${sp} → ${dp} [${fs}]` + (plen ? ` Len=${plen}` : '') + ` Win=${win}`;
+  if (plen > 0 && doff >= 20) {
+    const pe = Math.min(e, D_END);
+    if (tcpApp(p, sp, dp, ps, pe, T)) return;
+    if (sv) { p.proto = sv.n; p.info = `${sv.n}  ${p.info}`; }
+  }
+}
+function tcpApp(p, sp, dp, o, e, T){
+  if (o + 5 <= e) {
+    const ct = U8[o];
+    if (ct >= 20 && ct <= 23 && U8[o + 1] === 3 && U8[o + 2] <= 4) { tls(p, o, e, T); return true; }
+    const h = ascii(o, 4);
+    if (HTTPM.includes(h) && (h !== 'HTTP' || ascii(o, 5) === 'HTTP/')) { http(p, o, e, T); return true; }
+  }
+  if ((sp === 53 || dp === 53) && o + 14 <= e) { dns(p, o + 2, e, T, 'DNS'); return true; }
+  return false;
+}
+function tls(p, o, e, T){
+  const ct = U8[o], ver = u16(o + 1), rl = u16(o + 3);
+  p.proto = 'TLS';
+  let desc = TLSCT[ct];
+  const f = T ? [['內容類型', ct + ' ' + desc], ['版本', TLSV[ver] || '0x' + hex4(ver)], ['記錄長度', rl]] : null;
+  if (ct === 22 && o + 6 <= e) {
+    const ht = U8[o + 5]; desc = TLSHS[ht] || ('Handshake ' + ht);
+    f && f.push(['交握類型', desc]);
+    if (ht === 1) {
+      const r = clientHello(o + 5, e);
+      if (r.sni) { p.sni = r.sni; desc += '  SNI=' + r.sni; f && f.push(['SNI', r.sni]); }
+      else if (r.tr) desc += '（SNI 不在此封包內）';
+      if (r.alpn && f) f.push(['ALPN', r.alpn]);
+    }
+  } else if (ct === 21 && o + 7 <= e && rl === 2) { desc += ` (level ${U8[o + 5]}, desc ${U8[o + 6]})`; }
+  T && T.push({ n:'TLS', f });
+  p.info = `${desc}  [${p.ports}]`;
+}
+function clientHello(o, e){
+  const r = { sni:'', alpn:'', tr:false };
+  let q = o + 4 + 2 + 32;
+  if (q + 1 > e) { r.tr = true; return r; } q += 1 + U8[q];
+  if (q + 2 > e) { r.tr = true; return r; } q += 2 + u16(q);
+  if (q + 1 > e) { r.tr = true; return r; } q += 1 + U8[q];
+  if (q + 2 > e) { r.tr = true; return r; }
+  const xd = q + 2 + u16(q); q += 2;
+  const xe = Math.min(e, xd);
+  while (q + 4 <= xe) {
+    const t = u16(q), l = u16(q + 2); q += 4;
+    if (q + l > e) break;
+    if (t === 0 && l >= 5) { const nl = u16(q + 3); if (q + 5 + nl <= e) r.sni = ascii(q + 5, nl); }
+    else if (t === 16 && l >= 3) { const list = []; let a = q + 2; while (a < q + l) { const al = U8[a]; list.push(ascii(a + 1, al)); a += 1 + al; } r.alpn = list.join(', '); }
+    q += l;
+  }
+  if (!r.sni && xd > e) r.tr = true;
+  return r;
+}
+function http(p, o, e, T){
+  const lim = Math.min(e, o + 4096); let q = o;
+  while (q < lim && U8[q] !== 13 && U8[q] !== 10) q++;
+  const line = ascii(o, Math.min(q - o, 300));
+  let host = '';
+  for (let i = q; i + 7 < lim; i++) {
+    if (U8[i] === 10 && (U8[i + 1] | 32) === 104 && ascii(i + 1, 5).toLowerCase() === 'host:') {
+      let j = i + 6; while (j < lim && U8[j] === 32) j++; let k = j; while (k < lim && U8[k] !== 13 && U8[k] !== 10) k++;
+      host = ascii(j, k - j); break;
+    }
+  }
+  p.proto = 'HTTP';
+  T && T.push({ n:'HTTP', f:host ? [['首行', line], ['Host', host]] : [['首行', line]] });
+  p.info = line + (host ? '  Host=' + host : '') + `  [${p.ports}]`;
+}
+function udp(p, o, e, T){
+  p.proto = 'UDP'; p.l4 = 'UDP'; add(p, 'udp');
+  if (!need(o, 8)) { p.info = 'UDP（截斷）'; return; }
+  const sp = u16(o), dp = u16(o + 2), ul = u16(o + 4);
+  p.sport = sp; p.dport = dp;
+  const sv = svc(sp, dp, UDPS); p.svc = sv ? sv.port : Math.min(sp, dp);
+  const ue = ul >= 8 ? Math.min(e, o + ul) : e, plen = Math.max(0, ue - o - 8);
+  p.plen = plen; p.ports = `${sp} → ${dp}`;
+  T && T.push({ n:'UDP', f:[['來源埠', sp], ['目的埠', dp], ['長度', ul], ['資料長度', plen]] });
+  p.info = `${sp} → ${dp} Len=${plen}`;
+  if (plen <= 0) return;
+  const ps = o + 8, pe = Math.min(ue, D_END);
+  const has = x => sp === x || dp === x;
+  if (has(53)) return dns(p, ps, pe, T, 'DNS');
+  if (has(5353)) return dns(p, ps, pe, T, 'mDNS');
+  if (has(5355)) return dns(p, ps, pe, T, 'LLMNR');
+  if ((sp === 67 || sp === 68) && (dp === 67 || dp === 68)) return dhcp(p, ps, pe, T);
+  if (has(1900) && ps < pe) {
+    let q = ps; while (q < pe && q < ps + 300 && U8[q] !== 13 && U8[q] !== 10) q++;
+    p.proto = 'SSDP'; p.info = ascii(ps, q - ps) + `  [${p.ports}]`; return;
+  }
+  if (sv) {
+    p.proto = sv.n;
+    if (sv.n === 'QUIC' && ps < pe) {
+      const b0 = U8[ps];
+      p.info = 'QUIC ' + ((b0 & 0x80) ? ['Initial', '0-RTT', 'Handshake', 'Retry'][(b0 >> 4) & 3] : 'Short Header') + `  [${p.ports}]`;
+    } else p.info = `${sv.n}  ${p.info}`;
+  }
+}
+function dname(base, o, e){
+  const parts = []; let next = -1, jumps = 0, total = 0;
+  for (;;) {
+    if (o >= e) return null;
+    const l = U8[o];
+    if (l === 0) { o++; break; }
+    if ((l & 0xc0) === 0xc0) {
+      if (o + 1 >= e) return null;
+      if (next < 0) next = o + 2;
+      const t = base + (((l & 0x3f) << 8) | U8[o + 1]);
+      if (++jumps > 16 || t >= e) return null;
+      o = t; continue;
+    }
+    if (l > 63 || o + 1 + l > e) return null;
+    parts.push(ascii(o + 1, l)); total += l + 1;
+    if (total > 255) return null;
+    o += 1 + l;
+  }
+  return { name:parts.length ? parts.join('.') : '<root>', next:next >= 0 ? next : o };
+}
+function dns(p, o, e, T, label){
+  p.proto = label; add(p, 'dns');
+  if (o + 12 > e) { p.info = `${label}（截斷）  [${p.ports}]`; return; }
+  const id = u16(o), fl = u16(o + 2), qd = u16(o + 4), an = u16(o + 6);
+  const qr = fl >> 15, rc = fl & 15;
+  let q = o + 12, qn = '', qt = 0;
+  const f = T ? [['交易 ID', '0x' + hex4(id)], ['類型', qr ? '回應' : '查詢'], ['旗標', '0x' + hex4(fl)], ['問題數', qd], ['答案數', an]] : null;
+  if (qd > 0) {
+    const r = dname(o, q, e);
+    if (r) { qn = r.name; q = r.next; if (q + 4 <= e) { qt = u16(q); q += 4; } f && f.push(['查詢名稱', qn], ['查詢類型', QT[qt] || qt]); }
+    else q = e;
+  }
+  const ans = [];
+  if (qr && q < e) {
+    for (let i = 1; i < qd && q < e; i++) { const r = dname(o, q, e); if (!r) { q = e; break; } q = r.next + 4; }
+    for (let i = 0; i < an && q < e; i++) {
+      const r = dname(o, q, e); if (!r) break;
+      q = r.next; if (q + 10 > e) break;
+      const t = u16(q), rl = u16(q + 8), rd = q + 10;
+      if (rd + rl > e) break;
+      let v = '';
+      if (t === 1 && rl === 4) v = ip4(rd);
+      else if (t === 28 && rl === 16) v = ip6(rd);
+      else if (t === 5 || t === 12 || t === 2) { const r2 = dname(o, rd, e); v = r2 ? r2.name : ''; }
+      if (v) { ans.push(v); f && f.push(['答案', `${r.name}  ${QT[t] || t}  ${v}`]); }
+      q = rd + rl;
+    }
+  }
+  if (qr && rc) { p.fl |= F.DNSERR; f && f.push(['錯誤', RCODE[rc] || ('rcode ' + rc)]); }
+  T && T.push({ n:label, f });
+  p.dnsn = qn; if (!qr) p.dnsq = qn;
+  const tn = QT[qt] || (qt ? 'TYPE' + qt : '');
+  p.info = (qr ? '回應' : '查詢') + ` 0x${hex4(id)} ${tn} ${qn}` +
+    (qr && rc ? '  ' + (RCODE[rc] || 'rcode ' + rc) : '') +
+    (ans.length ? '  → ' + ans.slice(0, 6).join(', ') + (ans.length > 6 ? ' …' : '') : '');
+}
+function dhcp(p, o, e, T){
+  p.proto = 'DHCP'; add(p, 'dhcp');
+  if (o + 240 > e) { p.info = `DHCP  [${p.ports}]`; return; }
+  const xid = u32(o + 4), yi = ip4(o + 16), ch = mac(o + 28);
+  let mt = 0, host = '', req = '', q = o + 240;
+  if (u32(o + 236) === 0x63825363) {
+    while (q < e) {
+      const c = U8[q]; if (c === 255) break; if (c === 0) { q++; continue; }
+      if (q + 2 > e) break; const l = U8[q + 1], v = q + 2; if (v + l > e) break;
+      if (c === 53 && l >= 1) mt = U8[v]; else if (c === 12) host = ascii(v, l); else if (c === 50 && l === 4) req = ip4(v);
+      q = v + l;
+    }
+  }
+  const f = T ? [['類型', DHCPT[mt] || mt], ['交易 ID', '0x' + xid.toString(16)], ['用戶端 MAC', ch]] : null;
+  if (f) { if (yi !== '0.0.0.0') f.push(['分配 IP', yi]); if (req) f.push(['要求 IP', req]); if (host) f.push(['主機名稱', host]); T.push({ n:'DHCP', f }); }
+  p.info = `DHCP ${DHCPT[mt] || ''} 0x${xid.toString(16)}` + (yi !== '0.0.0.0' ? ' → ' + yi : '') + (req ? ' 要求 ' + req : '') + (host ? '（' + host + '）' : '');
+}
+function icmp(p, o, e, T){
+  p.proto = 'ICMP';
+  if (!need(o, 4)) { p.info = 'ICMP（截斷）'; return; }
+  const t = U8[o], c = U8[o + 1];
+  let s = ICMPT[t] || ('類型 ' + t);
+  const f = T ? [['類型', t + ' ' + (ICMPT[t] || '')], ['代碼', c]] : null;
+  if ((t === 0 || t === 8) && need(o, 8)) { const id = u16(o + 4), sq = u16(o + 6); s += `  id=0x${hex4(id)} seq=${sq}`; f && f.push(['ID', '0x' + hex4(id)], ['序號', sq]); }
+  if (t === 3) { s += '（' + (UNR[c] || ('代碼 ' + c)) + '）'; p.fl |= F.ERR; }
+  if (t === 11) { s += c ? '（分段重組逾時）' : '（TTL 到期）'; p.fl |= F.ERR; }
+  if ((t === 3 || t === 11) && o + 28 <= D_END) {
+    const ih = o + 8, ihl = (U8[ih] & 15) * 4, opr = U8[ih + 9];
+    let x = '原封包 → ' + ip4(ih + 16);
+    if ((opr === 6 || opr === 17) && ih + ihl + 4 <= D_END) x += ':' + u16(ih + ihl + 2) + '/' + (opr === 6 ? 'TCP' : 'UDP');
+    s += '  ' + x; f && f.push(['原始封包', x]);
+  }
+  T && T.push({ n:'ICMP', f });
+  p.info = s;
+}
+function icmp6(p, o, e, T){
+  p.proto = 'ICMPv6';
+  if (!need(o, 4)) { p.info = 'ICMPv6（截斷）'; return; }
+  const t = U8[o], c = U8[o + 1];
+  let s = ICMP6T[t] || ('類型 ' + t);
+  const f = T ? [['類型', t + ' ' + (ICMP6T[t] || '')], ['代碼', c]] : null;
+  if ((t === 128 || t === 129) && need(o, 8)) s += `  id=0x${hex4(u16(o + 4))} seq=${u16(o + 6)}`;
+  if ((t === 135 || t === 136 || t === 137) && o + 24 <= D_END) { const tg = ip6(o + 8); s += '  ' + tg; f && f.push(['目標', tg]); }
+  if (t >= 1 && t <= 3) p.fl |= F.ERR;
+  T && T.push({ n:'ICMPv6', f });
+  p.info = s;
+}
+function arp(p, o, T){
+  p.proto = 'ARP';
+  if (!need(o, 28)) { p.info = 'ARP（截斷）'; return; }
+  const op = u16(o + 6), sm = mac(o + 8), si = ip4(o + 14), tm = mac(o + 18), ti = ip4(o + 24);
+  T && T.push({ n:'ARP', f:[['操作', op === 1 ? '請求 (1)' : op === 2 ? '回覆 (2)' : op], ['發送端 MAC', sm], ['發送端 IP', si], ['目標 MAC', tm], ['目標 IP', ti]] });
+  p.src = si; p.dst = ti;
+  if (op === 1) p.info = si === ti ? `ARP 宣告 ${si}（Gratuitous）` : si === '0.0.0.0' ? `ARP 探測 ${ti}` : `誰有 ${ti}？告訴 ${si}`;
+  else if (op === 2) p.info = `${si} 在 ${sm}`;
+  else p.info = 'ARP op ' + op;
+}
+
+/* ================= 重複快照 / TCP 分析 ================= */
+function buildDedupe(){
+  GROUPS = null; DEDUPE_MODE = '';
+  if (META) {
+    DEDUPE_MODE = 'meta';
+    GROUPS = new Map();
+    UNIQ = [];
+    for (const p of ALL) {
+      if (!p.grp) { UNIQ.push(p); continue; }
+      const g = GROUPS.get(p.grp);
+      if (g) g.push(p); else { GROUPS.set(p.grp, [p]); UNIQ.push(p); }
+    }
+  } else {
+    // 沒有 pktmon 中繼資料：50 ms 內內容相同（前 256 bytes + 長度）視為同一封包
+    DEDUPE_MODE = 'content';
+    const last = new Map(); UNIQ = [];
+    for (const p of ALL) {
+      const l = Math.min(p.cap, 256); let h = 0x811c9dc5;
+      for (let i = 0; i < l; i++) { h ^= U8[p.off + i]; h = Math.imul(h, 0x01000193); }
+      h = ((h ^ p.orig) >>> 0) + ':' + p.cap;
+      const t = last.get(h);
+      if (t === undefined || Math.abs(p.ts - t) > 0.05) UNIQ.push(p);
+      last.set(h, p.ts);
+    }
+  }
+}
+function analyzeTcp(list){
+  for (const p of ALL) p.fl &= ~F.RETX;
+  const seen = new Map();
+  for (const p of list) {
+    if (p.l4 !== 'TCP') continue;
+    const syn = p.fl & F.SYN, fin = p.fl & F.FIN;
+    if (p.plen === 0 && !syn && !fin) continue;
+    const k = p.src + '|' + p.sport + '|' + p.dst + '|' + p.dport;
+    let s = seen.get(k); if (!s) { s = new Set(); seen.set(k, s); }
+    const key = p.seq + ':' + p.plen + ':' + (syn ? 1 : 0) + (fin ? 1 : 0);
+    if (s.has(key)) p.fl |= F.RETX; else s.add(key);
+  }
+}
+
+/* ================= 載入流程 ================= */
+async function loadFile(file){
+  if (!file) return;
+  if (/\.etl$/i.test(file.name)) {
+    resetState(); $('#fileInfo').innerHTML = ''; setStatus(''); rebuild();
+    showEmpty('這是 ETL 原始檔，請先轉成 pcapng',
+      `pktmon etl2pcap "${file.name}" -o "${file.name.replace(/\.etl$/i, '.pcapng')}"`, true);
+    return;
+  }
+  resetState();
+  setStatus('讀取中…');
+  let res;
+  try {
+    const buf = await file.arrayBuffer();
+    U8 = new Uint8Array(buf);
+    const dv = new DataView(buf);
+    const m = dv.byteLength >= 4 ? dv.getUint32(0, true) : 0;
+    if (m === 0x0A0D0D0A) res = await parsePcapng(dv);
+    else if ([0xa1b2c3d4, 0xd4c3b2a1, 0xa1b23c4d, 0x4d3cb2a1].includes(m)) res = await parsePcap(dv);
+    else throw new Error('無法辨識的檔案格式（僅支援 pcapng / pcap）');
+    ALL = res.pkts;
+    for (let i = 0; i < ALL.length; i++) {
+      const p = ALL[i];
+      if (p.cmt) parseMeta(p);
+      decode(p, null);
+      if ((i & 0xfff) === 0) await maybeYield(() => `解碼中… ${Math.round(i / ALL.length * 100)}%`);
+    }
+  } catch (err) {
+    console.error('[pktmon-viewer] 解析失敗', err);
+    resetState(); $('#fileInfo').innerHTML = ''; setStatus(''); rebuild();
+    showEmpty('解析失敗', err.message, true);
+    return;
+  }
+  T0 = Infinity; for (const p of ALL) if (p.ts < T0) T0 = p.ts;
+  if (!isFinite(T0)) T0 = 0;
+  META = ALL.some(p => p.grp);
+  if (!META && IFACES.length > 1) for (const p of ALL) p.comp = String(p.ifc.id);
+  buildDedupe();
+  analyzeTcp(UNIQ);   // 以合併後的封包判斷重傳，避免重複快照被誤判
+  const dupRatio = ALL.length ? 1 - UNIQ.length / ALL.length : 0;
+  $('#dedupe').checked = META ? UNIQ.length < ALL.length : dupRatio > 0.2;
+  $('#dedupe').disabled = UNIQ.length === ALL.length;
+  $('#dedupeMode').textContent = UNIQ.length === ALL.length ? '（沒有重複）'
+    : `（${DEDUPE_MODE === 'meta' ? '依 PktGroupId' : '依內容'}，${fmtN(ALL.length - UNIQ.length)} 筆）`;
+  EXTRA = META || IFACES.length > 1 || ALL.some(p => p.dir);
+  setupHead();
+
+  const lts = [...new Set(IFACES.map(i => LT[i.lt] || ('LinkType ' + i.lt)))].join(', ');
+  let t1 = -Infinity; for (const p of ALL) if (p.ts > t1) t1 = p.ts;
+  $('#fileInfo').innerHTML = [
+    ['檔案', esc(file.name)], ['大小', fmtBytes(file.size)], ['格式', res.fmt + '，' + IFACES.length + ' 個介面'],
+    ['連結層', esc(lts || '—')], ['開始', ALL.length ? fmtAbs(T0) : '—'], ['結束', ALL.length ? fmtAbs(t1) : '—'],
+    ['快照數', fmtN(ALL.length)]
+  ].map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join('');
+  setStatus(res.warn || '', !!res.warn);
+  $('#empty').style.display = ALL.length ? 'none' : '';
+  if (!ALL.length) showEmpty('檔案中沒有封包', '可能是擷取期間沒有符合篩選的流量。', true);
+  document.title = file.name + ' - Pktmon 封包檢視';
+  $('#list').scrollTop = 0;
+  rebuild();
+  $('#list').focus();
+}
+function resetState(){
+  U8 = new Uint8Array(0); ALL = []; UNIQ = []; VIEW = []; IFACES = []; META = false; GROUPS = null;
+  SEL = -1; SELP = null; SEEN = new Set(); EXTRA = false;
+  $('#tree').innerHTML = '<div class="ph">點選封包以檢視明細</div>'; $('#hex').textContent = '';
+}
+function showEmpty(title, body, isErr){
+  const el = $('#empty');
+  el.style.display = '';
+  el.classList.toggle('err', !!isErr);
+  el.innerHTML = `<div class="box"><div class="big">${esc(title)}</div><pre>${esc(body)}</pre></div>`;
+  $('#spacer').style.height = '0px'; $('#rows').innerHTML = '';
+}
+
+/* ================= 篩選 ================= */
+function ipMatcher(v){
+  if (v.endsWith('*')) { const pre = v.slice(0, -1); return ip => ip.startsWith(pre); }
+  const m = /^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/.exec(v);
+  if (m) {
+    const toInt = s => s.split('.').reduce((a, x) => (a * 256 + (+x)) >>> 0, 0);
+    const bits = +m[2], mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0, net = (toInt(m[1]) & mask) >>> 0;
+    return ip => /^\d+\.\d+\.\d+\.\d+$/.test(ip) && ((toInt(ip) & mask) >>> 0) === net;
+  }
+  return ip => ip === v;
+}
+const hasProto = (p, v) => (' ' + p.stack + ' ').indexOf(' ' + v + ' ') >= 0;
+const txt = p => p._t || (p._t = (p.n + ' ' + p.src + ' ' + p.dst + ' ' + p.proto + ' ' + p.info).toLowerCase());
+function term(t){
+  const m = /^([a-z]+):(.*)$/.exec(t);
+  if (m) {
+    const k = m[1], v = m[2];
+    switch (k) {
+      case 'ip': case 'host': { const f = ipMatcher(v); return p => f(p.src) || f(p.dst); }
+      case 'src': { const f = ipMatcher(v); return p => f(p.src); }
+      case 'dst': { const f = ipMatcher(v); return p => f(p.dst); }
+      case 'port': { const n = +v; return p => p.sport === n || p.dport === n; }
+      case 'sport': { const n = +v; return p => p.sport === n; }
+      case 'dport': { const n = +v; return p => p.dport === n; }
+      case 'proto': return p => hasProto(p, v);
+      case 'comp': return p => p.comp === v;
+      case 'dir': return p => p.dir.toLowerCase() === v;
+      case 'dns': return p => p.dnsn !== '' && p.dnsn.toLowerCase().includes(v);
+      case 'sni': return p => p.sni !== '' && p.sni.toLowerCase().includes(v);
+      case 'is': {
+        const fl = { rst:F.RST, syn:F.SYN, fin:F.FIN, retrans:F.RETX, trunc:F.TRUNC, err:F.ERR, dnserr:F.DNSERR }[v];
+        return fl ? p => (p.fl & fl) !== 0 : () => false;
+      }
+      case 'time': {   // time:5-10、time:5-（5 秒之後）、time:-10（10 秒之前）、time:5（同 5-）
+        const [a, b = ''] = v.split('-');
+        const lo = a === '' ? -Infinity : +a, hi = b === '' ? Infinity : +b;
+        if (isNaN(lo) || isNaN(hi)) return () => false;
+        return p => { const x = p.ts - T0; return x >= lo && x <= hi; };
+      }
+    }
+  }
+  if (SEEN.has(t)) return p => hasProto(p, t);
+  return p => txt(p).includes(t);
+}
+function compileFilter(s){
+  const toks = s.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!toks.length) return null;
+  const fns = [];
+  for (let tok of toks) {
+    let neg = false;
+    if (tok[0] === '!') { neg = true; tok = tok.slice(1); }
+    if (!tok) continue;
+    const f = term(tok);
+    fns.push(neg ? p => !f(p) : f);
+  }
+  return fns.length ? p => { for (const f of fns) if (!f(p)) return false; return true; } : null;
+}
+function addFilter(t){
+  const parts = $('#flt').value.trim().split(/\s+/).filter(Boolean);
+  for (const x of t.split(/\s+/)) if (x && !parts.includes(x)) parts.push(x);
+  $('#flt').value = parts.join(' ');
+  rebuild();
+}
+
+/* ================= 重建顯示 ================= */
+function rebuild(){
+  const fs = $('#flt').value;
+  const byComp = /(^|\s)!?comp:/i.test(fs);           // 指定元件時要看到各元件的快照，不合併
+  const dd = $('#dedupe').checked && !byComp;
+  const base = dd ? UNIQ : ALL;
+  const f = compileFilter(fs);
+  VIEW = sortView(f ? base.filter(f) : base.slice());
+  $('#cnt').textContent = ALL.length ? `顯示 ${fmtN(VIEW.length)} / ${fmtN(base.length)} 封包` + (byComp && $('#dedupe').checked ? '（comp: 篩選時不合併快照）' : '') : '—';
+  SEL = SELP ? VIEW.indexOf(SELP) : -1;
+  $('#spacer').style.height = VIEW.length * ROW_H + 'px';
+  drawRows();
+  renderStats();
+}
+
+/* ================= 封包清單（虛擬捲動） ================= */
+/* 欄位：[排序鍵, 標題, 寬度（em，隨字級縮放）, 數字靠右] */
+const COLS = [['n', 'No.', '5.4em', 1], ['ts', '時間 (s)', '8.4em', 1], ['src', '來源', 'minmax(9em,1fr)', 0], ['dst', '目的', 'minmax(9em,1fr)', 0],
+  ['proto', '協定', '6.4em', 0], ['orig', '長度', '4.8em', 1], ['comp', '元件', '4.4em', 0], ['dir', '方向', '4.2em', 0], ['info', '資訊', 'minmax(14em,2.4fr)', 0]];
+function setupHead(){
+  const cols = COLS.filter(c => EXTRA || (c[0] !== 'comp' && c[0] !== 'dir'));
+  document.documentElement.style.setProperty('--cols', cols.map(c => c[2]).join(' '));
+  $('#listHead').innerHTML = cols.map(([k, l, , num]) => {
+    const on = SORT.k === k, lab = (k === 'comp' && !META) ? '介面' : l;
+    return `<span class="${num ? 'num' : ''}${on ? ' on' : ''}" data-k="${k}" title="點擊排序，再點一次反向">${lab}${on ? (SORT.d > 0 ? ' ▲' : ' ▼') : ''}</span>`;
+  }).join('');
+}
+const ipNum = s => { const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(s); return m ? ((+m[1] * 256 + +m[2]) * 256 + +m[3]) * 256 + +m[4] : -1; };
+function sortKey(p, k){
+  switch (k) {
+    case 'n': return p.n;
+    case 'ts': return p.ts;
+    case 'orig': return p.orig;
+    case 'src': case 'dst': { const n = ipNum(p[k]); return n >= 0 ? n : p[k]; }   // IPv4 依數值排序
+    case 'comp': { const n = parseInt(p.comp, 10); return isNaN(n) ? p.comp : n; }
+    default: return p[k];
+  }
+}
+function sortView(v){
+  const { k, d } = SORT;
+  if (k === 'n' && d > 0) return v;              // 原本就是檔案順序
+  const keyed = v.map(p => [sortKey(p, k), p]);
+  keyed.sort((a, b) => {
+    const x = a[0], y = b[0];
+    let r;
+    if (typeof x === typeof y) r = x < y ? -1 : x > y ? 1 : 0;
+    else r = typeof x === 'number' ? -1 : 1;      // 數字（IPv4）排在文字（IPv6 / MAC）前
+    return r ? r * d : a[1].n - b[1].n;           // 相同時依編號
+  });
+  return keyed.map(e => e[1]);
+}
+function ensureVisible(i){
+  const el = $('#list'), top = i * ROW_H;
+  if (top < el.scrollTop) el.scrollTop = top;
+  else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight;
+}
+function setFont(px, save = true){
+  const el = $('#list'), first = el.scrollTop / ROW_H;
+  FS = Math.max(FS_MIN, Math.min(FS_MAX, Math.round(px) || FS_DEF));
+  ROW_H = Math.round(FS * 1.85);
+  const rs = document.documentElement.style;
+  rs.setProperty('--fs', FS + 'px'); rs.setProperty('--row-h', ROW_H + 'px'); rs.setProperty('--head-h', (ROW_H + 8) + 'px');
+  $('#fontNum').textContent = FS;
+  $('#fontRange').value = String(FS);
+  $('#fontbar [data-act=down]').disabled = FS <= FS_MIN;
+  $('#fontbar [data-act=up]').disabled = FS >= FS_MAX;
+  $('#spacer').style.height = VIEW.length * ROW_H + 'px';
+  el.scrollTop = Math.round(first * ROW_H);       // 維持原本看到的那一列
+  drawRows();
+  if (save) { try { localStorage.setItem(LS_FS, String(FS)); } catch (e) { /* 儲存失敗不影響使用 */ } }
+}
+let _raf = 0;
+function drawRows(){
+  _raf = 0;
+  const el = $('#list'), st = el.scrollTop, h = el.clientHeight || 600;
+  const a = Math.max(0, Math.floor(st / ROW_H) - 8), b = Math.min(VIEW.length, Math.ceil((st + h) / ROW_H) + 8);
+  let html = '';
+  for (let i = a; i < b; i++) {
+    const p = VIEW[i];
+    const bad = p.fl & (F.RST | F.ERR | F.RETX | F.DNSERR);
+    html += `<div class="r grid${i & 1 ? ' alt' : ''}${i === SEL ? ' sel' : ''}${bad ? ' bad' : ''}" data-i="${i}">` +
+      `<span class="num">${p.n}</span><span class="num">${relT(p)}</span>` +
+      `<span title="${esc(p.src)}">${esc(p.src)}</span><span title="${esc(p.dst)}">${esc(p.dst)}</span>` +
+      `<span>${esc(p.proto)}</span><span class="num">${p.orig}</span>` +
+      (EXTRA ? `<span>${esc(p.comp)}</span><span>${esc(p.dir)}</span>` : '') +
+      `<span>${p.fl & F.RETX ? '[重傳] ' : ''}${esc(p.info)}</span></div>`;
+  }
+  const rows = $('#rows');
+  rows.style.transform = `translateY(${a * ROW_H}px)`;
+  rows.innerHTML = html;
+}
+function select(i, scroll){
+  if (i < 0 || i >= VIEW.length) return;
+  SEL = i; SELP = VIEW[i];
+  if (scroll) ensureVisible(i);
+  drawRows();
+  showDetail(SELP);
+}
+
+/* ================= 封包明細 ================= */
+function showDetail(p){
+  const T = [];
+  decode(p, T);
+  const ifc = p.ifc;
+  const fr = [['編號', p.n], ['時間', fmtAbs(p.ts)], ['相對時間', relT(p) + ' s'],
+    ['長度', p.orig + ' bytes' + (p.cap < p.orig ? `（只擷取 ${p.cap} bytes）` : '')],
+    ['介面', '#' + ifc.id + (ifc.name ? ' ' + ifc.name : '') + (ifc.desc ? ' / ' + ifc.desc : '')],
+    ['連結層', (LT[ifc.lt] || '') + ' (' + ifc.lt + ')']];
+  if (p.dir) fr.push(['方向', p.dir]);
+  if (p.comp) fr.push([META ? '元件' : '介面', p.comp]);
+  if (p.fl & F.RETX) fr.push(['分析', '疑似 TCP 重傳（同方向出現相同 Seq/長度）']);
+  const sec = [{ n:'封包', f:fr }];
+  if (p.cmt) sec.push({ n:'Pktmon 中繼資料', f:metaKV(p.cmt).map(([k, v]) => [k || '註解', v]) });
+  if (GROUPS && p.grp) {
+    const g = GROUPS.get(p.grp);
+    if (g && g.length > 1) {
+      sec.push({ n:`經過元件（同一封包 ${g.length} 個快照）`, cur:g.indexOf(p),
+        f:g.map(q => ['+' + ((q.ts - g[0].ts) * 1e6).toFixed(1) + ' µs', `#${q.n}  元件 ${q.comp || '?'}  ${q.dir}  ${q.orig} B`]) });
+    }
+  }
+  const all = sec.concat(T);
+  $('#tree').innerHTML = all.map(s =>
+    `<details class="layer" open><summary>${esc(s.n)}</summary><div class="kv">` +
+    s.f.map(([k, v], i) => `<span class="k${s.cur === i ? ' cur' : ''}">${esc(k)}</span><span class="v${s.cur === i ? ' cur' : ''}">${esc(v)}</span>`).join('') +
+    '</div></details>').join('');
+  $('#hex').textContent = hexdump(p.off, p.cap) + (p.cap < p.orig ? `\n（其餘 ${p.orig - p.cap} bytes 未擷取）` : '');
+}
+function hexdump(o, len){
+  const lim = Math.min(len, 65536), out = [];
+  for (let i = 0; i < lim; i += 16) {
+    let h = '', a = '';
+    for (let j = 0; j < 16; j++) {
+      if (i + j < lim) { const c = U8[o + i + j]; h += HEX2[c] + ' '; a += (c >= 32 && c < 127) ? String.fromCharCode(c) : '.'; }
+      else h += '   ';
+      if (j === 7) h += ' ';
+    }
+    out.push(i.toString(16).padStart(4, '0') + '  ' + h + ' ' + a);
+  }
+  return out.join('\n');
+}
+
+/* ================= 統計 ================= */
+const TABS = [['proto', '協定'], ['host', '主機'], ['conv', '對話'], ['port', '連接埠'], ['dns', 'DNS'], ['sni', 'TLS SNI']];
+let STATS = null;
+function renderStats(){
+  const v = VIEW, n = v.length;
+  let bytes = 0, t0 = Infinity, t1 = -Infinity;
+  const cnt = { syn:0, rst:0, retx:0, err:0, dnserr:0, trunc:0 };
+  const proto = new Map(), host = new Map(), conv = new Map(), port = new Map(), dnsm = new Map(), dnsr = new Map(), sni = new Map();
+  const inc = (m, k, b) => { const x = m.get(k); if (x) { x.c++; x.b += b; } else m.set(k, { c:1, b }); };
+  for (const p of v) {
+    const b = p.orig; bytes += b;
+    if (p.ts < t0) t0 = p.ts; if (p.ts > t1) t1 = p.ts;
+    const fl = p.fl;
+    if (fl & F.SYN) cnt.syn++; if (fl & F.RST) cnt.rst++; if (fl & F.RETX) cnt.retx++;
+    if (fl & F.ERR) cnt.err++; if (fl & F.DNSERR) cnt.dnserr++; if (fl & F.TRUNC) cnt.trunc++;
+    inc(proto, p.proto, b);
+    if (hasProto(p, 'ip')) {
+      inc(host, p.src, b); if (p.dst !== p.src) inc(host, p.dst, b);
+      inc(conv, p.src < p.dst ? p.src + ' ↔ ' + p.dst : p.dst + ' ↔ ' + p.src, b);
+    }
+    if (p.svc) inc(port, p.svc + '/' + p.l4, b);
+    if (p.dnsq) inc(dnsm, p.dnsq, b); else if (p.dnsn) inc(dnsr, p.dnsn, b);
+    if (p.sni) inc(sni, p.sni, b);
+  }
+  const dur = n > 1 ? t1 - t0 : 0;
+  $('#tiles').innerHTML = [
+    ['封包', fmtN(n), $('#dedupe').checked && UNIQ.length < ALL.length ? `已合併重複快照` : `共 ${fmtN(ALL.length)} 個快照`],
+    ['資料量', fmtBytes(bytes), n ? '平均 ' + Math.round(bytes / n) + ' B/封包' : ''],
+    ['時長', fmtDur(dur), n ? fmtAbs(t0).slice(11, 19) + ' 起' : ''],
+    ['平均速率', dur > 0 ? fmtRate(bytes * 8 / dur) : '—', dur > 0 ? (n / dur).toFixed(1) + ' 封包/秒' : '']
+  ].map(([l, val, s]) => `<div class="tile"><div class="l">${l}</div><div class="v">${val}</div><div class="s">${s}</div></div>`).join('');
+  const chips = [['SYN', 'is:syn', cnt.syn, false], ['RST', 'is:rst', cnt.rst, true], ['重傳(估)', 'is:retrans', cnt.retx, true],
+    ['ICMP 錯誤', 'is:err', cnt.err, true], ['DNS 失敗', 'is:dnserr', cnt.dnserr, true], ['截斷', 'is:trunc', cnt.trunc, false]];
+  $('#chips').innerHTML = chips.map(([l, f, c, hot]) =>
+    `<span class="chip${c ? (hot ? ' hot' : '') : ' zero'}" data-f="${f}" title="篩選 ${f}">${l} <b>${fmtN(c)}</b></span>`).join('');
+  const note = $('#note');
+  if (cnt.trunc && n) {
+    note.style.display = 'block';
+    note.innerHTML = `<b>${fmtN(cnt.trunc)}</b> 個封包未完整擷取（pktmon 預設每個封包只記錄 128 bytes），DNS 答案、TLS SNI 等可能解析不到。完整擷取請加 <b>--pkt-size 0</b>（舊版為 -p 0）。`;
+  } else note.style.display = 'none';
+
+  const top = (m, k) => [...m.entries()].sort((a, b) => b[1].c - a[1].c).slice(0, k);
+  STATS = {
+    proto: top(proto, 12).map(([k, x]) => [k, x, 'proto:' + k.toLowerCase()]),
+    host: top(host, 12).map(([k, x]) => [k, x, 'ip:' + k]),
+    conv: top(conv, 12).map(([k, x]) => { const [a, b] = k.split(' ↔ '); return [k, x, 'ip:' + a + ' ip:' + b]; }),
+    port: top(port, 12).map(([k, x]) => {
+      const [pt, l4] = k.split('/'), nm = (l4 === 'TCP' ? TCPS : UDPS)[pt];
+      return [k + (nm ? '  ' + nm : ''), x, 'port:' + pt + ' proto:' + l4.toLowerCase()];
+    }),
+    dns: top(dnsm.size ? dnsm : dnsr, 15).map(([k, x]) => [k, x, 'dns:' + k.toLowerCase()]),
+    sni: top(sni, 15).map(([k, x]) => [k, x, 'sni:' + k.toLowerCase()])
+  };
+  renderTabs();
+  drawTimeline();
+}
+function renderTabs(){
+  $('#tabs').innerHTML = TABS.map(([k, l]) => `<button class="tab${k === TAB ? ' on' : ''}" data-t="${k}">${l}</button>`).join('');
+  const rows = STATS ? STATS[TAB] : [];
+  if (!rows.length) { $('#statList').innerHTML = '<div class="none">無資料</div>'; return; }
+  const max = rows[0][1].c;
+  $('#statList').innerHTML = rows.map(([lab, x, f]) =>
+    `<div class="stat" data-f="${esc(f)}" title="點選以篩選：${esc(f)}"><span class="lab">${esc(lab)}</span>` +
+    `<span class="cnt">${fmtN(x.c)} · ${fmtBytes(x.b)}</span><span class="bar"><i style="width:${(x.c / max * 100).toFixed(1)}%"></i></span></div>`).join('');
+}
+
+/* ================= 時間分布圖 ================= */
+let TL = null;
+function cssVar(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+function drawTimeline(){
+  const cv = $('#tl'), dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!w) return;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  TL = null;
+  const v = VIEW;
+  const padT = 14, padB = 16, ph = h - padT - padB;
+  g.font = '11px ' + cssVar('--sans');
+  g.fillStyle = cssVar('--text-3');
+  if (!v.length) { g.fillText('無資料', 4, padT + ph / 2); return; }
+  let t0 = Infinity, t1 = -Infinity;
+  for (const p of v) { if (p.ts < t0) t0 = p.ts; if (p.ts > t1) t1 = p.ts; }
+  const span = Math.max(t1 - t0, 1e-6), nb = Math.max(1, Math.min(96, Math.floor(w / 4)));
+  const bins = new Array(nb).fill(0), bb = new Array(nb).fill(0);
+  for (const p of v) { const i = Math.min(nb - 1, Math.floor((p.ts - t0) / span * nb)); bins[i]++; bb[i] += p.orig; }
+  let max = 1; for (const c of bins) if (c > max) max = c;
+  g.strokeStyle = cssVar('--grid'); g.lineWidth = 1;
+  g.beginPath(); g.moveTo(0, padT + 0.5); g.lineTo(w, padT + 0.5); g.stroke();
+  g.strokeStyle = cssVar('--border-strong');
+  g.beginPath(); g.moveTo(0, padT + ph + 0.5); g.lineTo(w, padT + ph + 0.5); g.stroke();
+  const bw = w / nb, gap = bw >= 4 ? 1 : 0;
+  g.fillStyle = cssVar('--series-1');
+  for (let i = 0; i < nb; i++) {
+    if (!bins[i]) continue;
+    const bh = Math.max(1, bins[i] / max * ph), x = i * bw + gap / 2, y = padT + ph - bh, ww = Math.max(1, bw - gap);
+    const r = Math.min(2, ww / 2, bh);
+    g.beginPath();
+    if (g.roundRect) g.roundRect(x, y, ww, bh, [r, r, 0, 0]); else g.rect(x, y, ww, bh);
+    g.fill();
+  }
+  g.fillStyle = cssVar('--text-2');
+  g.textBaseline = 'alphabetic';
+  g.fillText('最高 ' + fmtN(max) + ' / 格（每格 ' + fmtDur(span / nb) + '）', 0, 10);
+  const lab = s => '+' + (s - T0).toFixed(s - T0 < 10 ? 2 : 1) + 's';
+  g.textBaseline = 'bottom';
+  g.textAlign = 'left'; g.fillText(lab(t0), 0, h);
+  g.textAlign = 'right'; g.fillText(lab(t1), w, h);
+  g.textAlign = 'left';
+  TL = { t0, span, nb, bins, bb, w, bw };
+}
+function tlHit(e){
+  if (!TL) return -1;
+  const r = $('#tl').getBoundingClientRect(), x = e.clientX - r.left;
+  return Math.max(0, Math.min(TL.nb - 1, Math.floor(x / TL.bw)));
+}
+
+/* ================= 事件 ================= */
+$('#btnOpen').onclick = () => $('#file').click();
+$('#file').onchange = e => { loadFile(e.target.files[0]); e.target.value = ''; };
+let _dragN = 0;
+window.addEventListener('dragenter', e => { e.preventDefault(); _dragN++; document.body.classList.add('drag'); });
+window.addEventListener('dragleave', e => { e.preventDefault(); if (--_dragN <= 0) { _dragN = 0; document.body.classList.remove('drag'); } });
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => {
+  e.preventDefault(); _dragN = 0; document.body.classList.remove('drag');
+  const f = e.dataTransfer.files[0]; if (f) loadFile(f);
+});
+$('#list').addEventListener('scroll', () => { if (!_raf) _raf = requestAnimationFrame(drawRows); });
+$('#listHead').addEventListener('click', e => {        // 欄位排序
+  const h = e.target.closest('[data-k]'); if (!h) return;
+  const k = h.dataset.k;
+  SORT = SORT.k === k ? { k, d:-SORT.d } : { k, d:1 };
+  setupHead();
+  rebuild();
+  if (SEL >= 0) { ensureVisible(SEL); drawRows(); } else $('#list').scrollTop = 0;
+});
+$('#fontbar').addEventListener('click', e => {          // 字型大小按鈕
+  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
+  b.blur();
+  setFont(b.dataset.act === 'up' ? FS + 1 : b.dataset.act === 'down' ? FS - 1 : FS_DEF);
+});
+$('#fontRange').addEventListener('input', e => setFont(+e.target.value));        // 拖曳時即時套用
+$('#fontRange').addEventListener('pointerup', e => setTimeout(() => e.target.blur(), 0));
+$('#rows').addEventListener('mousedown', e => {
+  const r = e.target.closest('.r'); if (!r) return;
+  select(+r.dataset.i, false);
+});
+$('#list').addEventListener('keydown', e => {
+  if (!VIEW.length) return;
+  const page = Math.max(1, Math.floor($('#list').clientHeight / ROW_H) - 1);
+  const mv = { ArrowDown:1, ArrowUp:-1, PageDown:page, PageUp:-page }[e.key];
+  let i = SEL;
+  if (mv) i = (i < 0 ? 0 : i + mv);
+  else if (e.key === 'Home') i = 0;
+  else if (e.key === 'End') i = VIEW.length - 1;
+  else return;
+  e.preventDefault();
+  select(Math.max(0, Math.min(VIEW.length - 1, i)), true);
+});
+let _ft = 0;
+$('#flt').addEventListener('input', () => { clearTimeout(_ft); _ft = setTimeout(rebuild, 250); });
+$('#flt').addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(_ft); rebuild(); } if (e.key === 'Escape') { $('#flt').value = ''; rebuild(); } });
+$('#fltClr').onclick = () => { $('#flt').value = ''; rebuild(); $('#flt').focus(); };
+$('#dedupe').onchange = rebuild;
+$('#chips').addEventListener('click', e => { const c = e.target.closest('.chip'); if (c) addFilter(c.dataset.f); });
+$('#statList').addEventListener('click', e => { const s = e.target.closest('.stat'); if (s) addFilter(s.dataset.f); });
+$('#tabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if (b) { TAB = b.dataset.t; renderTabs(); } });
+$('#tl').addEventListener('mousemove', e => {
+  const i = tlHit(e), tip = $('#tip');
+  if (i < 0) { tip.style.display = 'none'; return; }
+  const a = TL.t0 + TL.span * i / TL.nb - T0, b = TL.t0 + TL.span * (i + 1) / TL.nb - T0;
+  tip.textContent = `+${a.toFixed(3)} ～ +${b.toFixed(3)} s：${fmtN(TL.bins[i])} 封包 · ${fmtBytes(TL.bb[i])}`;
+  tip.style.display = 'block';
+  const r = $('#tl').getBoundingClientRect(), x = e.clientX - r.left;
+  tip.style.left = Math.max(0, Math.min(x - tip.offsetWidth / 2, r.width - tip.offsetWidth)) + 'px';
+  tip.style.top = (-tip.offsetHeight - 6) + 'px';
+});
+$('#tl').addEventListener('mouseleave', () => { $('#tip').style.display = 'none'; });
+$('#tl').addEventListener('click', e => {
+  const i = tlHit(e); if (i < 0 || !TL.bins[i]) return;
+  const a = TL.t0 + TL.span * i / TL.nb - T0, b = TL.t0 + TL.span * (i + 1) / TL.nb - T0;
+  addFilter(`time:${Math.max(0, a - 5e-7).toFixed(6)}-${(b + 5e-7).toFixed(6)}`);
+});
+(() => {   // 清單 / 明細 分隔線拖曳
+  const sp = $('#split'), det = $('#detail'), main = $('#main');
+  sp.addEventListener('mousedown', e => {
+    e.preventDefault();
+    const mm = ev => { const r = main.getBoundingClientRect(); det.style.height = Math.max(80, Math.min(r.height - 160, r.bottom - ev.clientY)) + 'px'; drawRows(); };
+    const mu = () => { window.removeEventListener('mousemove', mm); window.removeEventListener('mouseup', mu); };
+    window.addEventListener('mousemove', mm); window.addEventListener('mouseup', mu);
+  });
+})();
+window.addEventListener('resize', () => { drawRows(); drawTimeline(); });
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawTimeline);
+
+{ let v = FS_DEF; try { v = parseInt(localStorage.getItem(LS_FS), 10) || FS_DEF; } catch (e) { /* 讀取失敗用預設 */ } setFont(v, false); }
+setupHead();
+renderStats();
+</script>
+</body>
+</html>
